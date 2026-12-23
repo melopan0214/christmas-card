@@ -66,4 +66,4 @@ footer{bottom:max(16px,env(safe-area-inset-bottom));min-height:37px;gap:10px}.ge
 .greeting-card .close{width:36px;height:36px;display:grid;place-items:center;padding:0;top:16px;right:16px;line-height:1}
 .experience.is-card-open .aurora{animation-play-state:paused}
 @media(prefers-reduced-motion:reduce){#cardDialog[open]{animation:none;will-change:auto}}
-
+@media(max-width:360px){.greeting-card h2{font-size:clamp(19px,6.5vw,25px)}.invitation{font-size:12.5px;letter-spacing:.03em}}
