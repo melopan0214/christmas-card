@@ -25,6 +25,7 @@ jobs:
       - name: Extract site files
         run: |
           unzip -q christmas-site.zip -d site
+          if [ -f index.html ]; then cp index.html site/index.html; fi
           test -f site/index.html
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
