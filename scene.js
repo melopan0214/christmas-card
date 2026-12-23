@@ -17,14 +17,22 @@ function stageTime(time){
   for(let i=1;i<stageAnchors.length;i++){const [end,stageEnd]=stageAnchors[i];if(time<=end){const [begin,stageBegin]=stageAnchors[i-1];return stageBegin+(stageEnd-stageBegin)*(time-begin)/(end-begin);}}
   return 23.6+(time-DESCENT_END);
 }
-let introTime=0,introMusicSync=false;
+let introTime=0,introMusicSync=false,lastAudioTime=0,lastAudioAdvance=0;
 function openingTime(now){
   if(!showStarted)return 0;
   if(reduce)return SHOW_END+1;
-  if(introMusicSync&&!music.paused&&introTime<SHOW_END&&music.currentTime<=SHOW_END&&music.currentTime>=introTime-.04){
-    introTime=Math.max(introTime,music.currentTime);start=now-introTime*1000;return introTime;
+  const elapsed=Math.max(introTime,(now-start)/1000);
+  if(introMusicSync&&!music.paused&&!music.seeking&&introTime<SHOW_END){
+    const mediaTime=music.currentTime;
+    if(mediaTime>lastAudioTime+.001){lastAudioTime=mediaTime;lastAudioAdvance=now;}
+    const difference=mediaTime-elapsed;
+    if(now-lastAudioAdvance<350&&Math.abs(difference)<.5){
+      // Follow the music gradually; a stalled or coarse media clock cannot freeze the scene.
+      introTime=Math.max(introTime,elapsed+Math.max(-.012,Math.min(.012,difference*.15)));
+      start=now-introTime*1000;return introTime;
+    }
   }
-  introMusicSync=false;introTime=Math.max(introTime,(now-start)/1000);return introTime;
+  introMusicSync=false;introTime=elapsed;return introTime;
 }
 const inkCanvas=document.querySelector('#inkCanvas'),inkContext=inkCanvas.getContext('2d');
 const INK_SCALE=2;
@@ -296,7 +304,7 @@ void main(){
   float cs=cos(move),sn=sin(move);p.xz=mat2(cs,-sn,sn,cs)*p.xz;
   float pitch=.24,viewY=p.y*cos(pitch)-p.z*sin(pitch),viewZ=p.y*sin(pitch)+p.z*cos(pitch),depth=12.-viewZ,projection=12./max(3.,depth);
   float widescreen=smoothstep(1.35,1.8,uAspect);float scale=mix(min(mix(.201,.227,widescreen),uAspect*.26),min(.168,uAspect*.325),uMobile);vec2 q=vec2(p.x*projection*scale/uAspect,viewY*projection*scale);q.y+=mix(.050+.03*widescreen,.16,uMobile);gl_Position=vec4(q,0.,1.);
-  float deviceScale=max(.86,uHeight/820.);float glint=kind>2.5&&kind<3.5?1.1:1.;
+  float deviceScale=mix(max(.86,uHeight/820.),clamp(uHeight*scale/(820.*.201),.45,.86),uMobile);float glint=kind>2.5&&kind<3.5?1.1:1.;
   gl_PointSize=clamp((sz+accentSize*(.84+.26*spark))*uDpr*projection*deviceScale*(1.+spark*.3)*glint,1.0,140.);
   if(kind>13.5&&kind<14.5)gl_PointSize=clamp(sz*uDpr*projection*deviceScale,1.,2.8*uDpr);
   if(kind>7.5&&kind<11.5)gl_PointSize=clamp(sz*uDpr*projection*deviceScale*(1.+uFlash*.14),2.,45.);
@@ -311,7 +319,7 @@ void main(){
   vec3 glowTint=mix(vec3(1.,.91,.72),vec3(1.,.30,.53),uGlowRose);
   vColor=mix(vColor,glowTint,treeGlow*mix(.57,.86,uGlowRose));
 
-  float luminosity=(kind>.5&&kind<2.5||kind>14.5)?(1.26+.14*rose):1.;vAlpha=reveal*bright*twinkle*luminosity;vType=kind;vSpark=spark;vAccent=accent;vTreeGlow=treeGlow;
+  float luminosity=(kind>.5&&kind<2.5||kind>14.5)?(1.26+.14*rose):1.;vAlpha=reveal*bright*twinkle*luminosity*mix(1.,treePart?.92:1.,uMobile);vType=kind;vSpark=spark;vAccent=accent;vTreeGlow=treeGlow;
 }`;
 const fragment=`#version 300 es
 precision highp float;
@@ -453,13 +461,43 @@ for(const [name,size,offset] of [['aPosition',3,0],['aData',4,3],['aColor',3,7]]
 const uniforms={};for(const name of ['uTime','uStage','uSnowTime','uYaw','uScatter','uPulse','uFlash','uDpr','uAspect','uMobile','uHeight','uRose','uTreeGlow','uGlowRose','uCrownCue'])uniforms[name]=gl.getUniformLocation(program,name);
 for(const [name,table] of [['uFallArc',fallArc],['uRunwayArc',runwayArc],['uSpiralArc',spiralArc]])gl.uniform1fv(gl.getUniformLocation(program,name+'[0]'),table);
 gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.clearColor(0,0,0,0);
-let dpr=1;function resize(){mobile=innerWidth<760 && innerHeight>innerWidth*1.15;dpr=Math.min(devicePixelRatio||1,mobile?1.65:2.0);canvas.width=Math.floor(canvas.clientWidth*dpr);canvas.height=Math.floor(canvas.clientHeight*dpr);gl.viewport(0,0,canvas.width,canvas.height)}resize();addEventListener('resize',resize);
+// WebKit can change the CSS viewport after the canvas is initialized, particularly
+// when an in-app browser shows or hides its toolbars. Use the current CSS dimensions
+// and the actual GPU drawing buffer, which need not match the requested attributes.
+const maxViewport=gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+const maxBuffer=gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+let dpr=1,sceneWidth=0,sceneHeight=0,requestedDpr=0,viewportWidth=0,viewportHeight=0;
+function resize(){
+  const width=canvas.clientWidth,height=canvas.clientHeight;
+  if(width<1||height<1||gl.isContextLost())return false;
+  mobile=width<760&&height>width*1.15;
+  const resolution=Math.min(devicePixelRatio||1,mobile?1.65:2,maxViewport[0]/width,maxViewport[1]/height,maxBuffer/Math.max(width,height),Math.sqrt((mobile?1800000:5000000)/(width*height)));
+  if(width!==sceneWidth||height!==sceneHeight||resolution!==requestedDpr){
+    sceneWidth=width;sceneHeight=height;requestedDpr=resolution;
+    const allocate=ratio=>{
+      const backingWidth=Math.max(1,Math.round(width*ratio)),backingHeight=Math.max(1,Math.round(height*ratio));
+      if(canvas.width!==backingWidth)canvas.width=backingWidth;
+      if(canvas.height!==backingHeight)canvas.height=backingHeight;
+    };
+    allocate(resolution);
+    const actualRatio=Math.min(gl.drawingBufferWidth/width,gl.drawingBufferHeight/height);
+    if(actualRatio>0&&actualRatio<resolution*.98)allocate(actualRatio);
+  }
+  const bufferWidth=gl.drawingBufferWidth,bufferHeight=gl.drawingBufferHeight;
+  if(bufferWidth<1||bufferHeight<1)return false;
+  if(bufferWidth!==viewportWidth||bufferHeight!==viewportHeight){
+    viewportWidth=bufferWidth;viewportHeight=bufferHeight;
+    gl.viewport(0,0,bufferWidth,bufferHeight);
+  }
+  dpr=Math.min(bufferWidth/width,bufferHeight/height);
+  return true;
+}
 const aurora=document.querySelector('.aurora'),treeBloom=document.querySelector('#treeBloom');
 // Critically damped motion preserves velocity through a change of gesture without overshooting.
 function settle(value,velocity,target,dt,rate){const displacement=value-target,combined=velocity+rate*displacement,decay=Math.exp(-rate*dt);return [target+(displacement+combined*dt)*decay,(velocity-rate*combined*dt)*decay];}
 const snowfallStart=performance.now();
 function animate(now){
-  if(cardVisible){last=now;requestAnimationFrame(animate);return;}
+  if(cardVisible||!resize()){last=now;requestAnimationFrame(animate);return;}
   const dt=Math.min((now-last)/1000,.05)||0;last=now;const t=openingTime(now);
   [scatter,scatterVelocity]=settle(scatter,scatterVelocity,targetScatter,dt,4.4);[rose,roseVelocity]=settle(rose,roseVelocity,targetRose,dt,3.8);[yaw,yawVelocity]=settle(yaw,yawVelocity,targetYaw,dt,9.0);pulse*=Math.exp(-dt*1.2);flash*=Math.exp(-dt*1.8);
   const crownCue=showStarted&&!reduce?glowEnvelope(t-TREE_READY,.035,.07,.34):0;
@@ -469,7 +507,7 @@ function animate(now){
   treeBloom.style.opacity=(treeGlow*(1-.70*scatter)).toFixed(3);
   treeBloom.style.setProperty('--bloom-rgb',`${Math.round(244+11*glowRose)},${Math.round(218-77*glowRose)},${Math.round(164+49*glowRose)}`);
 
-  gl.clear(gl.COLOR_BUFFER_BIT);for(const [n,v] of Object.entries({uTime:t,uStage:stageTime(t),uSnowTime:reduce?0:(now-snowfallStart)/1000,uYaw:yaw,uScatter:scatter,uPulse:pulse,uFlash:flash,uDpr:dpr,uAspect:canvas.width/canvas.height,uMobile:mobile?1:0,uHeight:canvas.clientHeight,uRose:rose,uTreeGlow:treeGlow,uGlowRose:glowRose,uCrownCue:crownCue}))gl.uniform1f(uniforms[n],v);
+  gl.clear(gl.COLOR_BUFFER_BIT);for(const [n,v] of Object.entries({uTime:t,uStage:stageTime(t),uSnowTime:reduce?0:(now-snowfallStart)/1000,uYaw:yaw,uScatter:scatter,uPulse:pulse,uFlash:flash,uDpr:dpr,uAspect:sceneWidth/sceneHeight,uMobile:mobile?1:0,uHeight:sceneHeight,uRose:rose,uTreeGlow:treeGlow,uGlowRose:glowRose,uCrownCue:crownCue}))gl.uniform1f(uniforms[n],v);
   gl.drawArrays(gl.POINTS,0,count);
   aurora.style.setProperty('--rose-stage',rose.toFixed(3));
   renderFireworks(t);updateWriting(t);requestAnimationFrame(animate);
@@ -492,23 +530,44 @@ document.querySelector('#card').addEventListener('click',()=>{
 cardDialog.querySelector('.close').addEventListener('click',()=>cardDialog.close());
 cardDialog.addEventListener('click',event=>{if(event.target===cardDialog)cardDialog.close()});
 cardDialog.addEventListener('close',()=>{cardVisible=false;experience.classList.remove('is-card-open');});
-const sound=document.querySelector('#sound'),music=document.querySelector('#backgroundMusic'),launchPrompt=document.querySelector('#launchPrompt'),launchButton=document.querySelector('#launchButton');
-let wantsMusic=true,starting=false;
+const sound=document.querySelector('#sound'),music=document.querySelector('#backgroundMusic');
+let wantsMusic=true,awaitingAudioGesture=true,playRequest=0,launchTimer;
 function syncMusic(){const audible=!music.paused&&!music.muted&&!music.ended;sound.setAttribute('aria-pressed',String(audible));sound.setAttribute('aria-label',audible?'音楽を一時停止':'音楽を再生');sound.classList.toggle('is-playing',audible);}
 function seekStart(){try{music.currentTime=0;}catch{}}
-function beginShow(){if(!showStarted){start=performance.now();last=start;introTime=0;introMusicSync=!music.paused;showStarted=true;}launchPrompt.hidden=true;}
-async function startShowWithMusic(){
-  if(starting)return;if(!wantsMusic){beginShow();return;}
-  starting=true;music.muted=false;
-  try{await music.play();beginShow();}
-  catch(error){if(!showStarted&&error.name==='NotAllowedError'){launchPrompt.hidden=false;}else if(!showStarted){beginShow();notify('音楽を読み込めませんでした。');}}
-  finally{starting=false;syncMusic();}
+function beginShow(){if(showStarted)return;start=performance.now();last=start;introTime=0;introMusicSync=false;showStarted=true;}
+function syncPlayingMusic(){
+  clearTimeout(launchTimer);beginShow();awaitingAudioGesture=false;
+  if(!wantsMusic||music.paused||reduce||introTime>=SHOW_END)return;
+  // When a browser requires a touch or the audio takes time to buffer, match the
+  // playing track to the already-running opening rather than restarting the tree.
+  const elapsed=Math.max(introTime,(performance.now()-start)/1000);
+  if(elapsed<SHOW_END&&Math.abs(music.currentTime-elapsed)>.35){
+    try{music.currentTime=elapsed;}catch{}
+  }
+  lastAudioTime=music.currentTime;lastAudioAdvance=performance.now();
+  introMusicSync=Math.abs(music.currentTime-elapsed)<.5;
 }
-function restartShow(){showStarted=false;music.pause();seekStart();syncMusic();startShowWithMusic();}
-music.volume=.78;music.addEventListener('play',syncMusic);music.addEventListener('playing',()=>{if(wantsMusic)beginShow();syncMusic();});music.addEventListener('pause',syncMusic);music.addEventListener('volumechange',syncMusic);
-music.addEventListener('error',()=>{syncMusic();if(!showStarted)beginShow();notify('音楽を読み込めませんでした。もう一度お試しください。');});
-sound.addEventListener('click',()=>{if(!music.paused){wantsMusic=false;music.pause();syncMusic();return;}wantsMusic=true;startShowWithMusic();});
-launchButton.addEventListener('click',()=>{wantsMusic=true;startShowWithMusic();});
-// A trusted tap anywhere also resolves the standard browser sound permission while waiting.
-document.addEventListener('click',event=>{if(!event.isTrusted||launchPrompt.hidden||event.target.closest?.('#sound,#launchButton,#replay'))return;startShowWithMusic();},true);
+async function startShowWithMusic(){
+  if(!wantsMusic){beginShow();return;}
+  const request=++playRequest;clearTimeout(launchTimer);
+  // An unavailable or delayed audio stream never leaves the visitor on a waiting screen.
+  launchTimer=setTimeout(()=>{if(request===playRequest)beginShow();},650);
+  music.muted=false;
+  try{await music.play();if(request===playRequest)syncPlayingMusic();}
+  catch(error){if(request===playRequest){beginShow();awaitingAudioGesture=error.name==='NotAllowedError';if(!awaitingAudioGesture&&error.name!=='AbortError')notify('音楽を読み込めませんでした。');}}
+  finally{if(request===playRequest){clearTimeout(launchTimer);syncMusic();}}
+}
+function restartShow(){showStarted=false;introMusicSync=false;music.pause();seekStart();syncMusic();startShowWithMusic();}
+music.volume=.78;music.addEventListener('play',syncMusic);
+music.addEventListener('playing',()=>{if(wantsMusic)syncPlayingMusic();syncMusic();});
+music.addEventListener('waiting',()=>{introMusicSync=false;});
+music.addEventListener('pause',()=>{introMusicSync=false;syncMusic();});
+music.addEventListener('volumechange',syncMusic);
+music.addEventListener('error',()=>{syncMusic();beginShow();notify('音楽を読み込めませんでした。もう一度お試しください。');});
+sound.addEventListener('click',()=>{
+  if(!music.paused){wantsMusic=false;awaitingAudioGesture=false;playRequest++;clearTimeout(launchTimer);music.pause();beginShow();syncMusic();return;}
+  wantsMusic=true;startShowWithMusic();
+});
+// The first interaction also unlocks audio on browsers that block audible autoplay.
+document.addEventListener('click',event=>{if(!event.isTrusted||!awaitingAudioGesture||!wantsMusic||event.target.closest?.('#sound,#replay'))return;startShowWithMusic();},true);
 startShowWithMusic();
