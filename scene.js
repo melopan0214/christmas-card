@@ -530,44 +530,25 @@ document.querySelector('#card').addEventListener('click',()=>{
 cardDialog.querySelector('.close').addEventListener('click',()=>cardDialog.close());
 cardDialog.addEventListener('click',event=>{if(event.target===cardDialog)cardDialog.close()});
 cardDialog.addEventListener('close',()=>{cardVisible=false;experience.classList.remove('is-card-open');});
-const sound=document.querySelector('#sound'),music=document.querySelector('#backgroundMusic');
-let wantsMusic=true,awaitingAudioGesture=true,playRequest=0,launchTimer;
+const sound=document.querySelector('#sound'),music=document.querySelector('#backgroundMusic'),launchPrompt=document.querySelector('#launchPrompt'),launchButton=document.querySelector('#launchButton');
+let wantsMusic=true,starting=false;
 function syncMusic(){const audible=!music.paused&&!music.muted&&!music.ended;sound.setAttribute('aria-pressed',String(audible));sound.setAttribute('aria-label',audible?'音楽を一時停止':'音楽を再生');sound.classList.toggle('is-playing',audible);}
 function seekStart(){try{music.currentTime=0;}catch{}}
-function beginShow(){if(showStarted)return;start=performance.now();last=start;introTime=0;introMusicSync=false;showStarted=true;}
-function syncPlayingMusic(){
-  clearTimeout(launchTimer);beginShow();awaitingAudioGesture=false;
-  if(!wantsMusic||music.paused||reduce||introTime>=SHOW_END)return;
-  // When a browser requires a touch or the audio takes time to buffer, match the
-  // playing track to the already-running opening rather than restarting the tree.
-  const elapsed=Math.max(introTime,(performance.now()-start)/1000);
-  if(elapsed<SHOW_END&&Math.abs(music.currentTime-elapsed)>.35){
-    try{music.currentTime=elapsed;}catch{}
-  }
-  lastAudioTime=music.currentTime;lastAudioAdvance=performance.now();
-  introMusicSync=Math.abs(music.currentTime-elapsed)<.5;
+function beginShow(){
+  if(!showStarted){start=performance.now();last=start;introTime=0;introMusicSync=!music.paused;lastAudioTime=music.currentTime;lastAudioAdvance=start;showStarted=true;}
+  launchPrompt.hidden=true;
 }
 async function startShowWithMusic(){
-  if(!wantsMusic){beginShow();return;}
-  const request=++playRequest;clearTimeout(launchTimer);
-  // An unavailable or delayed audio stream never leaves the visitor on a waiting screen.
-  launchTimer=setTimeout(()=>{if(request===playRequest)beginShow();},650);
-  music.muted=false;
-  try{await music.play();if(request===playRequest)syncPlayingMusic();}
-  catch(error){if(request===playRequest){beginShow();awaitingAudioGesture=error.name==='NotAllowedError';if(!awaitingAudioGesture&&error.name!=='AbortError')notify('音楽を読み込めませんでした。');}}
-  finally{if(request===playRequest){clearTimeout(launchTimer);syncMusic();}}
+  if(starting)return;if(!wantsMusic){beginShow();return;}
+  starting=true;music.muted=false;
+  try{await music.play();beginShow();}
+  catch(error){if(!showStarted&&error.name==='NotAllowedError'){launchPrompt.hidden=false;}else if(!showStarted){beginShow();notify('音楽を読み込めませんでした。');}}
+  finally{starting=false;syncMusic();}
 }
 function restartShow(){showStarted=false;introMusicSync=false;music.pause();seekStart();syncMusic();startShowWithMusic();}
-music.volume=.78;music.addEventListener('play',syncMusic);
-music.addEventListener('playing',()=>{if(wantsMusic)syncPlayingMusic();syncMusic();});
-music.addEventListener('waiting',()=>{introMusicSync=false;});
-music.addEventListener('pause',()=>{introMusicSync=false;syncMusic();});
-music.addEventListener('volumechange',syncMusic);
-music.addEventListener('error',()=>{syncMusic();beginShow();notify('音楽を読み込めませんでした。もう一度お試しください。');});
-sound.addEventListener('click',()=>{
-  if(!music.paused){wantsMusic=false;awaitingAudioGesture=false;playRequest++;clearTimeout(launchTimer);music.pause();beginShow();syncMusic();return;}
-  wantsMusic=true;startShowWithMusic();
-});
-// The first interaction also unlocks audio on browsers that block audible autoplay.
-document.addEventListener('click',event=>{if(!event.isTrusted||!awaitingAudioGesture||!wantsMusic||event.target.closest?.('#sound,#replay'))return;startShowWithMusic();},true);
-startShowWithMusic();
+music.volume=.78;music.addEventListener('play',syncMusic);music.addEventListener('playing',()=>{if(wantsMusic)beginShow();syncMusic();});music.addEventListener('pause',syncMusic);music.addEventListener('volumechange',syncMusic);
+music.addEventListener('error',()=>{syncMusic();if(starting&&!showStarted)beginShow();if(starting||showStarted)notify('音楽を読み込めませんでした。もう一度お試しください。');});
+sound.addEventListener('click',()=>{if(!music.paused){wantsMusic=false;music.pause();syncMusic();return;}wantsMusic=true;startShowWithMusic();});
+launchButton.addEventListener('click',()=>{wantsMusic=true;startShowWithMusic();});
+// Wait for the visitor's first interaction before starting both music and animation.
+document.addEventListener('click',event=>{if(!event.isTrusted||launchPrompt.hidden||event.target.closest?.('#sound,#launchButton,#replay'))return;startShowWithMusic();},true);
