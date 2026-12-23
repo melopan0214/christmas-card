@@ -26,6 +26,7 @@ jobs:
         run: |
           unzip -q christmas-site.zip -d site
           if [ -f index.html ]; then cp index.html site/index.html; fi
+          if [ -f fonts/yozai-card.woff2 ]; then cp fonts/yozai-card.woff2 site/fonts/yozai-card.woff2; fi
           test -f site/index.html
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
